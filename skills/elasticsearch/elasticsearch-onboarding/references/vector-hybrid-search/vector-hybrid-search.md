@@ -497,9 +497,14 @@ Skip for Serverless (auto-managed). For ECH / Self-Managed, ask about peak QPS, 
 | `int8_hnsw` | ~4x              | Minimal                        |
 | `int4_hnsw` | ~8x              | Small                          |
 | `bbq_hnsw`  | ~32x             | Moderate — test with your data |
+| `bbq_disk`  | ~32x + off-heap  | Moderate — vectors read from disk, not RAM |
 
-Use `bbq_hnsw` when memory is the constraint and you can tolerate slightly lower recall. Use `int8_hnsw` as the safe
-default.
+Use `bbq_hnsw` when memory is the constraint and you can tolerate slightly lower recall. Use `bbq_disk` when vectors
+should live on disk entirely (very large datasets where even quantized vectors don't fit in memory). Use `int8_hnsw` as
+the safe default.
+
+> **This table may be incomplete.** New index types are added across versions. Always verify available types via the
+> Docs MCP before recommending.
 
 **Post-ingestion:** Force-merge segments (`max_num_segments=1`), then clear cache and run warm-up queries.
 

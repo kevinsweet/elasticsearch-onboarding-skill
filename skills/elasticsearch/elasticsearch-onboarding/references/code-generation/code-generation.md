@@ -2,8 +2,8 @@
 name: code-generation
 description:
   Guide for generating Elasticsearch code during onboarding. Covers source verification via Docs MCP, the write
-  confirmation protocol, client library references, and idiomatic code generation principles. Focused on Elasticsearch
-  resource operations, not generic application code.
+  confirmation protocol, client library references, bulk ingestion best practices, notebook output, and idiomatic code
+  generation principles. Focused on Elasticsearch resource operations, not generic application code.
 ---
 
 # Elasticsearch Code Generation
@@ -59,6 +59,13 @@ For the full client overview: [Elasticsearch clients](https://www.elastic.co/doc
 Before executing any write operation against the cluster (creating an index, ingesting documents, configuring a
 pipeline, creating a synonym set), follow this protocol:
 
+**For initial ingest (Steps 1-3) — keep it light.** The auto-mapped index is temporary:
+> I'll create an index called `products` and load your data. Go?
+
+Wait for confirmation, then proceed. No need to show the full mapping JSON at this stage.
+
+**For final mapping and structural changes (Step 6+) — show the full call:**
+
 1. Use the Docs MCP to verify the correct API syntax for the developer's Elasticsearch version.
 2. Show the developer the exact API call:
    > I'll create the index with this call:
@@ -70,6 +77,110 @@ pipeline, creating a synonym set), follow this protocol:
    >
    > Want me to execute this, or would you prefer a code snippet in [their language] you can run yourself?
 3. Wait for confirmation before executing. If they want a code snippet, generate it following the principles below.
+
+## Bulk Ingestion Best Practices
+
+Bulk ingestion is the first code the developer runs in the ingest-first flow. Get it right — a bad first experience
+with data loading kills momentum.
+
+### Fetch One Record First
+
+Before bulk loading, **always fetch and display a single record** from the data source. Show it to the developer and
+confirm the shape:
+
+> Here's one record from your data:
+> ```json
+> { "title": "Running Shoes", "price": 89.99, "category": "footwear", "description": "..." }
+> ```
+> This has 4 fields — title, price, category, description. Does that look right, or is anything missing?
+
+This prevents ingesting thousands of malformed documents.
+
+### Automatic Batch Sizing
+
+Size bulk batches based on document size, not a fixed count:
+
+| Average Doc Size | Recommended Batch | Rationale |
+| ---------------- | ----------------- | --------- |
+| < 1 KB           | 1,000–5,000 docs  | Small docs — large batches are efficient |
+| 1–10 KB          | 500–1,000 docs    | Standard sweet spot |
+| 10–100 KB        | 100–500 docs      | Larger docs — keep request size under 100 MB |
+| > 100 KB         | 50–100 docs       | Large documents — avoid request timeouts |
+
+Include a comment in generated code explaining the batch size choice.
+
+### Bulk Ingest Pattern
+
+Every bulk ingest script should include:
+
+1. **`refresh=false` during bulk operations** — Disable refresh during loading for throughput. Elasticsearch's default
+   1-second refresh interval creates overhead during bulk loads.
+2. **Progress output** — Print progress every N documents so the developer knows it's working:
+   `Indexed 500/2,847 documents...`
+3. **Error handling for partial failures** — The Bulk API can partially succeed. Check `errors: true` in the response
+   and report which documents failed and why.
+4. **Force merge after completion** — For initial data loads, run a force merge to optimize segment count:
+   `POST /index-name/_forcemerge?max_num_segments=1`
+5. **Final refresh** — After all bulk operations complete, trigger a refresh:
+   `POST /index-name/_refresh`
+
+### Example Bulk Pattern (Python)
+
+```python
+from elasticsearch import Elasticsearch, helpers
+
+es = Elasticsearch(cloud_id="...", api_key="...")
+
+def bulk_ingest(documents, index_name, batch_size=500):
+    actions = [
+        {"_index": index_name, "_source": doc}
+        for doc in documents
+    ]
+
+    success_count = 0
+    error_count = 0
+
+    for ok, result in helpers.streaming_bulk(
+        es, actions, chunk_size=batch_size, refresh=False
+    ):
+        if ok:
+            success_count += 1
+        else:
+            error_count += 1
+
+        if (success_count + error_count) % 500 == 0:
+            print(f"Progress: {success_count + error_count}/{len(documents)}")
+
+    es.indices.refresh(index=index_name)
+    print(f"Done. {success_count} indexed, {error_count} errors.")
+
+    if success_count > 5000:
+        es.indices.forcemerge(index=index_name, max_num_segments=1)
+```
+
+Adapt this pattern to the developer's language and client library.
+
+## Notebook Output Option
+
+For Python users doing multi-step work (ingestion + queries + validation), **produce a Jupyter notebook at the end**
+as the persistent learning artifact. The chat is ephemeral — the notebook stays.
+
+**When to create it:** After Step 7 (Test and Validate), once the full flow is working. Generate the complete notebook
+with all steps in order — connection, ingestion, verification, search queries, results.
+
+**Announce and open it:**
+> "Everything's working. I've saved the full flow as `elasticsearch-product-search.ipynb` — opening it now. You can
+> re-run any cell independently or share it with your team."
+
+When generating a notebook:
+
+- **One cell per logical step** — connection, ingestion, verification, search query, results inspection
+- **Markdown cells between code cells** — brief explanation of what each step does and why
+- **Output cells preserved** — so the developer can see results without re-running
+- Name it descriptively (e.g., `elasticsearch-product-search.ipynb`)
+
+For non-Python languages, generate a well-commented script file instead. Don't ask about format — just produce the
+notebook (Python) or script (other languages) as the default artifact.
 
 ## Code Generation Principles
 
@@ -116,7 +227,8 @@ the alias. This enables zero-downtime reindexing when mappings change.
 
 ### Bulk operations for ingestion
 
-Use the Bulk API for any multi-document write. Single-document indexing is acceptable only for one-off examples.
+Use the Bulk API for any multi-document write. Single-document indexing is acceptable only for one-off examples. Follow
+the Bulk Ingestion Best Practices section above.
 
 ### Error handling
 
